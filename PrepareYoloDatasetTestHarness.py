@@ -1,6 +1,7 @@
 """Unit tests for deterministic PlantVillage split preparation."""
 
 import csv
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -8,7 +9,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from PrepareYoloDataset import load_split_manifest, prepare_dataset
+from PrepareYoloDataset import (
+    load_split_manifest,
+    prepare_dataset,
+    summarize_prepared_dataset,
+)
 
 
 class TestYoloDatasetSplits(unittest.TestCase):
@@ -107,14 +112,84 @@ class TestYoloDatasetSplits(unittest.TestCase):
         actual_test_files = set((output / "test").glob("*/*.jpg"))
         self.assertEqual(manifest_test_files, actual_test_files)
 
+    def test_summary_reports_exact_counts_shape_and_split_percentages(self):
+        output = prepare_dataset(
+            str(self.source), str(self.root / "summary-data"), seed=23, image_size=32
+        )
+
+        summary = summarize_prepared_dataset(str(output), image_size=32)
+
+        self.assertEqual(summary["total_images"], 24)
+        self.assertEqual(summary["tensor_shape"], [24, 32, 32, 3])
+        self.assertEqual(
+            summary["class_sizes"],
+            {"Healthy": 8, "Blight": 8, "Septoria": 8},
+        )
+        self.assertEqual(summary["seed"], 23)
+        self.assertEqual(
+            {name: split["count"] for name, split in summary["splits"].items()},
+            {"train": 18, "val": 3, "test": 3},
+        )
+        self.assertAlmostEqual(summary["splits"]["train"]["percentage"], 75.0)
+        self.assertAlmostEqual(summary["splits"]["val"]["percentage"], 12.5)
+        self.assertAlmostEqual(summary["splits"]["test"]["percentage"], 12.5)
+
+    def test_summary_rejects_identical_image_content_across_splits(self):
+        output = prepare_dataset(
+            str(self.source), str(self.root / "overlap-data"), seed=24, image_size=32
+        )
+        train_image = next((output / "train" / "Blight").glob("*.jpg"))
+        test_image = next((output / "test" / "Blight").glob("*.jpg"))
+        test_image.write_bytes(train_image.read_bytes())
+
+        with self.assertRaisesRegex(
+            ValueError, "Duplicate prepared image content found in train and test"
+        ):
+            summarize_prepared_dataset(str(output), image_size=32)
+
+    def test_non_tomato_blight_images_are_excluded(self):
+        potato_dir = self.source / "Potato___Early_blight"
+        potato_dir.mkdir()
+        Image.new("RGB", (32, 32), (200, 30, 30)).save(potato_dir / "potato.jpg")
+
+        output = prepare_dataset(
+            str(self.source), str(self.root / "tomato-only"), seed=29
+        )
+        assignments, _ = self._assignments(output / "split_manifest.csv")
+
+        self.assertEqual(len(assignments), 24)
+        self.assertTrue(all(not source.startswith("Potato") for source in assignments))
+
+    def test_identical_image_content_in_different_classes_is_rejected(self):
+        original = self.source / "Tomato___Early_blight" / "leaf_0.jpg"
+        conflicting = self.source / "Tomato___Tomato_healthy" / "same_image.jpg"
+        shutil.copy2(str(original), str(conflicting))
+
+        with self.assertRaisesRegex(ValueError, "assigned to multiple classes"):
+            prepare_dataset(
+                str(self.source), str(self.root / "conflicting-classes"), seed=30
+            )
+
     def test_zip_and_extracted_sources_produce_identical_assignments(self):
+        early_blight = self.source / "Tomato___Early_blight"
+        shutil.copy2(
+            str(early_blight / "leaf_0.jpg"),
+            str(early_blight / "duplicate_content_different_name.jpg"),
+        )
+        nested_dataset = self.source / "PlantVillage"
+        for class_dir in tuple(path for path in self.source.iterdir() if path.is_dir()):
+            if class_dir == nested_dataset:
+                continue
+            nested_class_dir = nested_dataset / class_dir.name
+            nested_class_dir.mkdir(parents=True)
+            for image_path in class_dir.glob("*.jpg"):
+                shutil.copy2(str(image_path), str(nested_class_dir / image_path.name))
+
         archive_path = self.root / "PlantVillage.zip"
         with zipfile.ZipFile(str(archive_path), "w") as archive:
             for image_path in self.source.rglob("*.jpg"):
-                archive.write(
-                    str(image_path),
-                    image_path.relative_to(self.source).as_posix(),
-                )
+                member_path = image_path.relative_to(self.source).as_posix()
+                archive.write(str(image_path), "PlantVillage/" + member_path)
 
         extracted_output = prepare_dataset(
             str(self.source), str(self.root / "from-directory"), seed=19
@@ -129,6 +204,7 @@ class TestYoloDatasetSplits(unittest.TestCase):
             archive_output / "split_manifest.csv"
         )
         self.assertEqual(extracted_assignments, archive_assignments)
+        self.assertEqual(len(extracted_assignments), 24)
         with (archive_output / "split_manifest.csv").open(
             "r", newline="", encoding="utf-8"
         ) as file:
@@ -139,6 +215,25 @@ class TestYoloDatasetSplits(unittest.TestCase):
             },
             set((archive_output / "test").glob("*/*.jpg")),
         )
+
+    def test_conflicting_duplicate_zip_members_are_rejected(self):
+        archive_path = self.root / "conflicting-duplicates.zip"
+        original = self.source / "Tomato___Early_blight" / "leaf_0.jpg"
+        different = self.source / "Tomato___Early_blight" / "leaf_1.jpg"
+        with zipfile.ZipFile(str(archive_path), "w") as archive:
+            archive.write(
+                str(original),
+                "PlantVillage/Tomato___Early_blight/leaf_0.jpg",
+            )
+            archive.write(
+                str(different),
+                "PlantVillage/PlantVillage/Tomato___Early_blight/leaf_0.jpg",
+            )
+
+        with self.assertRaisesRegex(ValueError, "different archive members"):
+            prepare_dataset(
+                str(archive_path), str(self.root / "conflicting-output"), seed=31
+            )
 
     def test_invalid_fractions_and_existing_output_are_rejected(self):
         output = prepare_dataset(
@@ -157,13 +252,14 @@ class TestYoloDatasetSplits(unittest.TestCase):
 
     def test_missing_tomato_class_is_reported(self):
         incomplete_source = self.root / "incomplete"
-        for class_folder in (
-            "Tomato___Early_blight",
-            "Tomato___Tomato_healthy",
+        for class_index, class_folder in enumerate(
+            ("Tomato___Early_blight", "Tomato___Tomato_healthy")
         ):
             folder = incomplete_source / class_folder
             folder.mkdir(parents=True)
-            Image.new("RGB", (32, 32), (20, 40, 60)).save(folder / "leaf.jpg")
+            Image.new(
+                "RGB", (32, 32), (class_index * 60 + 20, 40, 60)
+            ).save(folder / "leaf.jpg")
 
         with self.assertRaisesRegex(ValueError, "missing tomato classes: Septoria"):
             prepare_dataset(str(incomplete_source), str(self.root / "incomplete-out"))

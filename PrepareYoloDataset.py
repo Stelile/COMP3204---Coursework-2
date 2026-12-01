@@ -26,21 +26,76 @@ class ImageRecord:
     class_name: str
     path: Optional[Path] = None
     archive_member: Optional[str] = None
+    content_digest: Optional[bytes] = None
 
 
 def _class_from_folder(folder_name: str) -> Optional[str]:
     normalized = re.sub(r"[^a-z0-9]+", " ", folder_name.lower()).strip()
-    if "early blight" in normalized or "late blight" in normalized:
+    is_tomato = "tomato" in normalized
+    if is_tomato and ("early blight" in normalized or "late blight" in normalized):
         return "Blight"
-    if "septoria" in normalized:
+    if is_tomato and "septoria" in normalized:
         return "Septoria"
-    if "healthy" in normalized and ("tomato" in normalized or normalized == "healthy"):
+    if "healthy" in normalized and (is_tomato or normalized == "healthy"):
         return "Healthy"
     return None
 
 
+def _file_digest(path: Path) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _archive_member_digest(archive: zipfile.ZipFile, member_name: str) -> bytes:
+    digest = hashlib.sha256()
+    with archive.open(member_name) as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _register_unique_record(
+    record: ImageRecord,
+    content_digest: bytes,
+    records_by_source: Dict[str, ImageRecord],
+    records_by_digest: Dict[bytes, ImageRecord],
+) -> None:
+    existing_source = records_by_source.get(record.source)
+    if existing_source is not None:
+        if existing_source.content_digest != content_digest:
+            location_kind = "archive members" if record.archive_member else "files"
+            raise ValueError(
+                "Duplicate source image identifier refers to different {}: {!r}."
+                .format(location_kind, record.source)
+            )
+        return
+
+    existing_content = records_by_digest.get(content_digest)
+    if existing_content is not None:
+        if existing_content.class_name != record.class_name:
+            raise ValueError(
+                "Identical image content is assigned to multiple classes: {!r} and {!r}."
+                .format(existing_content.class_name, record.class_name)
+            )
+        return
+
+    unique_record = ImageRecord(
+        record.source,
+        record.class_name,
+        path=record.path,
+        archive_member=record.archive_member,
+        content_digest=content_digest,
+    )
+    records_by_source[record.source] = unique_record
+    records_by_digest[content_digest] = unique_record
+
+
 def _discover_directory(source: Path) -> List[ImageRecord]:
-    records = []
+    records_by_source = {}
+    records_by_digest = {}
     for path in sorted(source.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
             continue
@@ -60,14 +115,18 @@ def _discover_directory(source: Path) -> List[ImageRecord]:
         if class_folder is not None and class_name is not None:
             relative_path = path.relative_to(class_folder).as_posix()
             source_id = "{}/{}".format(class_folder.name, relative_path)
-            records.append(ImageRecord(source_id, class_name, path=path))
-    return records
+            record = ImageRecord(source_id, class_name, path=path)
+            _register_unique_record(
+                record, _file_digest(path), records_by_source, records_by_digest
+            )
+    return list(records_by_source.values())
 
 
 def _discover_archive(source: Path) -> List[ImageRecord]:
     try:
         with zipfile.ZipFile(str(source)) as archive:
-            records = []
+            records_by_source = {}
+            records_by_digest = {}
             for member in sorted(archive.infolist(), key=lambda item: item.filename):
                 if member.is_dir() or Path(member.filename).suffix.lower() not in IMAGE_EXTENSIONS:
                     continue
@@ -83,14 +142,18 @@ def _discover_archive(source: Path) -> List[ImageRecord]:
 
                 index, class_name = selected
                 source_id = "/".join(parts[index:])
-                records.append(
-                    ImageRecord(
-                        source_id,
-                        class_name,
-                        archive_member=member.filename,
-                    )
+                record = ImageRecord(
+                    source_id,
+                    class_name,
+                    archive_member=member.filename,
                 )
-            return records
+                _register_unique_record(
+                    record,
+                    _archive_member_digest(archive, member.filename),
+                    records_by_source,
+                    records_by_digest,
+                )
+            return list(records_by_source.values())
     except zipfile.BadZipFile as error:
         try:
             with source.open("rb") as file:
@@ -313,6 +376,7 @@ def prepare_dataset(
             writer.writeheader()
             writer.writerows(sorted(manifest_rows, key=lambda row: row["source"]))
 
+        _assert_unique_prepared_images(staging)
         if output_path.exists():
             shutil.rmtree(str(output_path))
         staging.rename(output_path)
@@ -325,6 +389,94 @@ def prepare_dataset(
             archive.close()
 
     return output_path
+
+
+def _assert_unique_prepared_images(data_path: Path) -> None:
+    seen_digests = {}
+    for split in ("train", "val", "test"):
+        for class_name in CLASS_NAMES:
+            class_dir = data_path / split / class_name
+            if not class_dir.is_dir():
+                continue
+            for image_path in class_dir.iterdir():
+                if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                    continue
+                digest = _file_digest(image_path)
+                previous = seen_digests.get(digest)
+                if previous is not None:
+                    previous_split, previous_path = previous
+                    raise ValueError(
+                        "Duplicate prepared image content found in {} and {}: {} and {}."
+                        .format(previous_split, split, previous_path, image_path)
+                    )
+                seen_digests[digest] = (split, image_path)
+
+
+def summarize_prepared_dataset(data_dir: str, image_size: int) -> Dict[str, object]:
+    """Return exact class and split counts for a prepared RGB image dataset."""
+    if image_size <= 0:
+        raise ValueError("image_size must be positive.")
+
+    data_path = Path(data_dir).expanduser().resolve()
+    manifest_path = data_path / "split_manifest.csv"
+    if not manifest_path.is_file():
+        raise FileNotFoundError("Dataset split manifest does not exist: {}".format(manifest_path))
+
+    _assert_unique_prepared_images(data_path)
+    assignments, seed = load_split_manifest(str(manifest_path))
+    split_names = ("train", "val", "test")
+    report_class_names = ("Healthy", "Blight", "Septoria")
+    expected_counts = {
+        split: {
+            class_name: sum(
+                1
+                for assigned_class, assigned_split in assignments.values()
+                if assigned_class == class_name and assigned_split == split
+            )
+            for class_name in report_class_names
+        }
+        for split in split_names
+    }
+
+    split_counts = {}
+    class_sizes = {class_name: 0 for class_name in report_class_names}
+    for split in split_names:
+        split_count = 0
+        for class_name in report_class_names:
+            class_dir = data_path / split / class_name
+            if not class_dir.is_dir():
+                raise ValueError("Dataset is missing class folder: {}".format(class_dir))
+            image_count = sum(
+                1
+                for path in class_dir.iterdir()
+                if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+            )
+            if image_count != expected_counts[split][class_name]:
+                raise ValueError(
+                    "Manifest and dataset disagree for {}/{}: expected {}, found {}."
+                    .format(split, class_name, expected_counts[split][class_name], image_count)
+                )
+            class_sizes[class_name] += image_count
+            split_count += image_count
+        split_counts[split] = split_count
+
+    total_images = sum(class_sizes.values())
+    if total_images == 0:
+        raise ValueError("Prepared dataset contains no images.")
+    split_summary = {
+        split: {
+            "count": count,
+            "percentage": count * 100.0 / total_images,
+        }
+        for split, count in split_counts.items()
+    }
+    return {
+        "total_images": total_images,
+        "tensor_shape": [total_images, image_size, image_size, 3],
+        "class_sizes": class_sizes,
+        "splits": split_summary,
+        "seed": seed,
+    }
 
 
 def main() -> None:
