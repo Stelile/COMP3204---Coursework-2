@@ -1,0 +1,101 @@
+1. Input Shape & Model Configuration
+Total dataset image tensor shape (RGB): (6257, 224, 224, 3)
+Model variant(s) tested: yolov8n-cls.pt
+Weights: yolov8n-cls.pt
+Best checkpoint: runs/classify/tomato-yolov8n-cls-3/weights/best.pt
+Training hyperparameters: epochs=50, imgsz=224, batch=16, seed=42
+Device: cpu
+
+2. Class Sizes
+Healthy: 1585
+Blight: 2901
+Septoria: 1771
+
+3. Dataset Splits (seed=42)
+Train: 4379 images (69.99%)
+Validation: 939 images (15.01%)
+Test: 939 images (15.01%)
+
+4. Validation Results
+Per-epoch metrics (best checkpoint selected by validation accuracy):
+Variant                     Epoch     Accuracy     Macro F1
+yolov8n-cls.pt                  1       0.9766       0.9775
+yolov8n-cls.pt                  2       0.9755       0.9754
+yolov8n-cls.pt                  3       0.9894       0.9899
+yolov8n-cls.pt                  4       0.9595       0.9619
+yolov8n-cls.pt                  5       0.9925       0.9929
+yolov8n-cls.pt                  6       0.9925       0.9926
+yolov8n-cls.pt                  7       0.9894       0.9893
+yolov8n-cls.pt                  8       0.9862       0.9869
+yolov8n-cls.pt                  9       0.9957       0.9956
+yolov8n-cls.pt                 10       0.9968       0.9968
+yolov8n-cls.pt                 11       0.9925       0.9929
+yolov8n-cls.pt                 12       0.9968       0.9969
+yolov8n-cls.pt                 13       0.9915       0.9912
+yolov8n-cls.pt                 14       0.9947       0.9949
+yolov8n-cls.pt                 15       0.9904       0.9905
+yolov8n-cls.pt                 16       0.9947       0.9949
+yolov8n-cls.pt                 17       0.9915       0.9918
+yolov8n-cls.pt                 18       0.9968       0.9969
+yolov8n-cls.pt                 19       0.9947       0.9949
+yolov8n-cls.pt                 20       0.9936       0.9939
+yolov8n-cls.pt                 21       0.9883       0.9889
+yolov8n-cls.pt                 22       0.9957       0.9959
+yolov8n-cls.pt                 23       0.9968       0.9969
+yolov8n-cls.pt                 24       0.9968       0.9969
+yolov8n-cls.pt                 25       0.9968       0.9969
+yolov8n-cls.pt                 26       0.9957       0.9959
+yolov8n-cls.pt                 27       0.9968       0.9969
+yolov8n-cls.pt                 28       0.9925       0.9928
+yolov8n-cls.pt                 29       0.9979       0.9979
+yolov8n-cls.pt                 30       0.9979       0.9979
+yolov8n-cls.pt                 31       0.9936       0.9938
+yolov8n-cls.pt                 32       0.9979       0.9979
+yolov8n-cls.pt                 33       0.9968       0.9969
+yolov8n-cls.pt                 34       0.9968       0.9969
+yolov8n-cls.pt                 35       0.9979       0.9979
+yolov8n-cls.pt                 36       0.9979       0.9979
+yolov8n-cls.pt                 37       0.9968       0.9969
+yolov8n-cls.pt                 38       0.9968       0.9969
+yolov8n-cls.pt                 39       0.9979       0.9979
+yolov8n-cls.pt                 40       0.9979       0.9979
+yolov8n-cls.pt                 41       0.9979       0.9979
+yolov8n-cls.pt                 42       0.9979       0.9979
+yolov8n-cls.pt                 43       0.9979       0.9979
+yolov8n-cls.pt                 44       0.9979       0.9979
+yolov8n-cls.pt                 45       0.9979       0.9979
+yolov8n-cls.pt                 46       0.9979       0.9979
+yolov8n-cls.pt                 47       0.9979       0.9979
+yolov8n-cls.pt                 48       0.9968       0.9969
+yolov8n-cls.pt                 49       0.9968       0.9969
+yolov8n-cls.pt                 50       0.9979       0.9979
+
+Best validation checkpoint comparison
+Variant                  Best epoch     Accuracy     Macro F1
+yolov8n-cls.pt                   29       0.9979       0.9979
+Best checkpoint epoch: 29
+Best validation accuracy: 0.9979
+Best validation macro precision / recall / F1: 0.9980 / 0.9978 / 0.9979
+
+5. Final Test Set Results
+Test images: 939
+Test accuracy: 0.9968
+Test macro precision / recall / F1: 0.9961 / 0.9971 / 0.9966
+
+Per-class test metrics
+Class          Precision      Recall    F1-score    Support
+Healthy           0.9958      0.9958      0.9958        238
+Blight            1.0000      0.9954      0.9977        435
+Septoria          0.9925      1.0000      0.9963        266
+
+Binary Healthy vs Diseased test metrics
+Accuracy: 0.9979
+Macro precision / recall / F1: 0.9972 / 0.9972 / 0.9972
+Class          Precision      Recall    F1-score    Support
+Healthy           0.9958      0.9958      0.9958        238
+Diseased          0.9986      0.9986      0.9986        701
+Average inference time: 1.874 ms/image
+Three-class confusion matrix: visualisations\confusion_matrix.png
+Binary confusion matrix: visualisations\binary_confusion_matrix.png
+Readable report: visualisations\yolo_results.txt
+JSON report: visualisations\yolo_results.json
