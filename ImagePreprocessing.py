@@ -70,7 +70,9 @@ def remove_leaf_background(image, hue_min=20, hue_max=95, sat_min=30, sat_max=25
     return result
 
 def preprocess_image(image_path, target_size=(224,224), sigma=0.8):
+    # read image from file path
     img = io.imread(image_path)
+    # check image shape and extract dimensions
     if img.ndim == 3 and img.shape[2] == 4:
         img = img[:, :, :3]
     h, w = img.shape[:2]
@@ -79,22 +81,28 @@ def preprocess_image(image_path, target_size=(224,224), sigma=0.8):
     start_y = (h - min_dim) // 2
     start_x = (w - min_dim) // 2
 
+    # centre crop image
     img_cropped = img[start_y: start_y + min_dim, start_x: start_x + min_dim]
 
+    # resize image to target size
     sk_target = (target_size[1], target_size[0])
     img_resized = transform.resize(img_cropped, (*sk_target, 3), anti_aliasing=True, preserve_range=True).astype(img_cropped.dtype)
 
+    # de-noise image
     img_denoised = reduce_noise(img_resized, sigma=sigma)
 
+    # produce BGR image to run in remove_leaf_background
     if img_denoised.dtype == np.uint8:
         img_bgr = cv2.cvtColor(img_denoised, cv2.COLOR_RGB2BGR)
     else:
         img_uint8 = (img_denoised * 255.0, 0, 255).astype(np.uint8)
         img_bgr = cv2.cvtColor(img_uint8, cv2.COLOR_RGB2BGR)
 
+    # remove leaf background
     foreground_bgr = remove_leaf_background(img_bgr)
     foreground_rgb = cv2.cvtColor(foreground_bgr, cv2.COLOR_BGR2RGB)
 
+    # convert image into HSV colour space
     img_float = foreground_rgb.astype(np.float32) / 255.0
     img_hsv = color.rgb2hsv(img_float)
     return img_hsv
